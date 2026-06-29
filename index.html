@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>小红冒险 · Platform Jumper</title>
+<style>
+  :root{
+    --sky-top:#5c94fc;
+    --sky-bot:#8fc0ff;
+    --ink:#1b1b2e;
+    --gold:#ffcf3f;
+    --panel:rgba(20,20,40,.78);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{height:100%;}
+  body{
+    font-family:"Courier New",monospace;
+    background:#0d1020;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    min-height:100vh;
+    gap:14px;
+    padding:16px;
+    overflow:hidden;
+    color:#fff;
+    -webkit-user-select:none;user-select:none;
+  }
+  h1{
+    font-size:clamp(18px,4vw,28px);
+    letter-spacing:2px;
+    text-shadow:2px 2px 0 #000, 4px 4px 0 rgba(255,207,63,.4);
+    font-weight:900;
+  }
+  h1 .sub{font-size:.5em;opacity:.6;letter-spacing:4px;display:block;text-align:center;margin-top:2px;}
+  #wrap{
+    position:relative;
+    border:4px solid #000;
+    border-radius:6px;
+    box-shadow:0 0 0 4px #2a2a4a, 0 18px 40px rgba(0,0,0,.55);
+    background:#000;
+    line-height:0;
+  }
+  canvas{
+    display:block;
+    image-rendering:pixelated;
+    image-rendering:crisp-edges;
+    max-width:100%;
+    height:auto;
+    touch-action:none;
+  }
+  /* HUD overlay */
+  #overlay{
+    position:absolute;inset:0;
+    display:flex;flex-direction:column;
+    align-items:center;justify-content:center;
+    background:var(--panel);
+    backdrop-filter:blur(3px);
+    text-align:center;
+    gap:14px;padding:24px;
+    line-height:1.5;
+  }
+  #overlay.hidden{display:none;}
+  #overlay h2{font-size:clamp(20px,5vw,34px);text-shadow:2px 2px 0 #000;letter-spacing:1px;}
+  #overlay p{font-size:14px;opacity:.85;max-width:340px;}
+  #overlay .keys{font-size:13px;opacity:.7;}
+  #overlay .keys b{color:var(--gold);}
+  button{
+    font-family:inherit;font-weight:900;font-size:16px;letter-spacing:2px;
+    color:#1b1b2e;background:var(--gold);
+    border:3px solid #000;border-radius:4px;
+    padding:12px 28px;cursor:pointer;
+    box-shadow:0 4px 0 #b8881f;
+    transition:transform .05s, box-shadow .05s;
+  }
+  button:active{transform:translateY(3px);box-shadow:0 1px 0 #b8881f;}
+  /* touch controls */
+  #touch{
+    display:none;
+    width:100%;max-width:640px;
+    justify-content:space-between;
+    gap:12px;
+  }
+  #touch .pad{display:flex;gap:10px;}
+  .tbtn{
+    width:66px;height:66px;border-radius:50%;
+    background:rgba(255,255,255,.12);
+    border:3px solid rgba(255,255,255,.35);
+    color:#fff;font-size:26px;font-weight:900;
+    display:flex;align-items:center;justify-content:center;
+    touch-action:none;-webkit-tap-highlight-color:transparent;
+  }
+  .tbtn:active{background:var(--gold);color:#1b1b2e;}
+  .tbtn.jump{width:84px;height:84px;font-size:15px;}
+  @media (pointer:coarse){ #touch{display:flex;} }
+  footer{font-size:11px;opacity:.4;letter-spacing:1px;text-align:center;}
+</style>
+</head>
+<body>
+  <h1>小 红 冒 险<span class="sub">PLATFORM JUMPER</span></h1>
+
+  <div id="wrap">
+    <canvas id="game" width="800" height="480"></canvas>
+    <div id="overlay">
+      <h2 id="ov-title">小红冒险</h2>
+      <p id="ov-text">帮小红跑过草原，踩扁小怪，收集金币，抵达终点的旗杆！</p>
+      <p class="keys">移动 <b>← →</b> 或 <b>A D</b> &nbsp;·&nbsp; 跳跃 <b>空格 / ↑ / W</b><br>长按跳得更高，落在敌人头上把它踩扁</p>
+      <button id="startBtn">开 始 游 戏</button>
+    </div>
+  </div>
+
+  <div id="touch">
+    <div class="pad">
+      <div class="tbtn" id="btnLeft">◀</div>
+      <div class="tbtn" id="btnRight">▶</div>
+    </div>
+    <div class="pad">
+      <div class="tbtn jump" id="btnJump">跳</div>
+    </div>
+  </div>
+
+  <footer>原创平台游戏 · 受经典横版跳跃启发 · 用 ← → 空格 游玩</footer>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const TILE = 32;
+
+  // ---------- Level definition ----------
+  // Built programmatically into a 2D grid of tile chars.
+  // Legend: '#' ground/brick(solid), 'b' brick, '?' question(gives coin),
+  // 'p' pipe(solid), 'o' coin, 'e' enemy, 'F' flag, '.' empty
+  const ROWS = 15;
+  const COLS = 224;
+
+  function buildLevel(){
+    const g = Array.from({length:ROWS}, () => new Array(COLS).fill('.'));
+    const groundTop = ROWS - 2; // rows 13,14 are ground
+
+    // base ground with a few gaps (pits)
+    const pits = [[40,44],[78,82],[120,126],[170,173]];
+    const isPit = x => pits.some(([a,b]) => x>=a && x<=b);
+    for(let x=0;x<COLS;x++){
+      if(isPit(x)) continue;
+      g[groundTop][x] = '#';
+      g[groundTop+1][x] = '#';
+    }
+
+    const put = (x,y,c)=>{ if(y>=0&&y<ROWS&&x>=0&&x<COLS) g[y][x]=c; };
+
+    // helper to place a floating coin row
+    const coinRow=(x0,x1,y)=>{ for(let x=x0;x<=x1;x++) put(x,y,'o'); };
+
+    // ----- section 1: intro + first ? blocks -----
+    put(14,9,'?'); put(20,9,'b'); put(21,9,'?'); put(22,9,'b'); put(21,5,'?');
+    coinRow(20,22,4);
+    put(28,9,'e');
+    // pipe
+    put(33,11,'p'); put(33,12,'p'); put(34,11,'p'); put(34,12,'p');
+
+    // ----- pit 1 (40-44): need a jump, platform after -----
+    coinRow(40,44,7);
+    put(48,9,'b'); put(49,9,'?'); put(50,9,'b');
+    put(54,9,'e'); put(58,9,'e');
+
+    // ----- staircase up -----
+    for(let i=0;i<4;i++){ for(let j=0;j<=i;j++) put(62+i, groundTop-1-j,'#'); }
+    for(let i=0;i<4;i++){ for(let j=0;j<=i;j++) put(70-i, groundTop-1-j,'#'); }
+
+    // ----- pit 2 (78-82) -----
+    coinRow(78,82,6);
+    put(86,10,'?'); put(90,7,'?'); put(94,10,'?');
+    put(88,11,'e'); put(96,11,'e');
+
+    // floating brick platforms
+    for(let x=100;x<=106;x++) put(x,8,'b');
+    coinRow(100,106,6);
+    put(102,8,'e'); put(104,8,'e');
+    for(let x=110;x<=114;x++) put(x,6,'b');
+    coinRow(110,114,4);
+
+    // ----- pit 3 (120-126) big one with platforms -----
+    put(118,11,'p'); put(118,12,'p'); put(119,11,'p'); put(119,12,'p');
+    for(let x=121;x<=122;x++) put(x,9,'#');
+    for(let x=124;x<=125;x++) put(x,7,'#');
+    coinRow(121,125,5);
+
+    // ----- enemy gauntlet -----
+    put(132,11,'e'); put(136,11,'e'); put(140,11,'e');
+    put(135,8,'?'); put(138,8,'b'); put(139,8,'?');
+    coinRow(132,140,5);
+
+    // tall staircase
+    for(let i=0;i<5;i++){ for(let j=0;j<=i;j++) put(146+i, groundTop-1-j,'#'); }
+    put(152,8,'e');
+    for(let i=0;i<5;i++){ for(let j=0;j<=i;j++) put(160-i, groundTop-1-j,'#'); }
+
+    // ----- pit 4 (170-173) -----
+    coinRow(168,175,7);
+    put(178,9,'?'); put(179,9,'b'); put(180,9,'?');
+    put(184,11,'e'); put(188,11,'e');
+
+    // approach to flag: gentle steps
+    for(let i=0;i<3;i++){ for(let j=0;j<=i;j++) put(196+i, groundTop-1-j,'#'); }
+    coinRow(200,205,5);
+
+    // ----- flag / goal -----
+    const fx = 212;
+    for(let y=3;y<groundTop;y++) put(fx, y, 'F');
+    // a small castle-ish block
+    for(let x=216;x<=220;x++){ put(x,groundTop-1,'#'); put(x,groundTop-2,'#'); }
+    put(217,groundTop-3,'#'); put(218,groundTop-3,'#'); put(219,groundTop-3,'#');
+    put(218,groundTop-4,'#');
+
+    return {grid:g, flagX:fx};
+  }
+
+  let level = buildLevel();
+  const SOLID = new Set(['#','b','?','p']);
+
+  function tileAt(col,row){
+    if(row<0||row>=ROWS||col<0||col>=COLS) return '.';
+    return level.grid[row][col];
+  }
+  function solidAt(col,row){ return SOLID.has(tileAt(col,row)); }
+
+  // ---------- Entities ----------
+  const player = {
+    x:3*TILE, y:0, w:24, h:30, vx:0, vy:0,
+    onGround:false, face:1, lives:3, anim:0, dead:false, win:false, invuln:0
+  };
+
+  let enemies = [];
+  let coins = [];       // collectible floating coins {x,y,col,row,spin}
+  let particles = [];
+  let floatTexts = [];  // {x,y,vy,life,text}
+  let camX = 0;
+  let score = 0, coinCount = 0;
+  let state = 'menu';   // menu | play | dead | win
+  let deathTimer = 0, winTimer = 0;
+  let time = 0;
+
+  function spawnEntities(){
+    enemies = []; coins = [];
+    for(let r=0;r<ROWS;r++){
+      for(let c=0;c<COLS;c++){
+        const t = level.grid[r][c];
+        if(t==='e'){
+          enemies.push({x:c*TILE+4, y:r*TILE+2, w:24, h:26, vx:-0.7, vy:0, alive:true, squish:0});
+          level.grid[r][c]='.';
+        } else if(t==='o'){
+          coins.push({col:c,row:r,x:c*TILE+TILE/2, y:r*TILE+TILE/2, taken:false, spin:Math.random()*6});
+          level.grid[r][c]='.';
+        }
+      }
+    }
+  }
+
+  function resetPlayer(){
+    player.x=3*TILE; player.y=(ROWS-3)*TILE; player.vx=0; player.vy=0;
+    player.dead=false; player.win=false; player.invuln=0; player.face=1;
+    camX=0;
+  }
+
+  function startGame(){
+    level = buildLevel();
+    spawnEntities();
+    player.lives=3; score=0; coinCount=0; time=0;
+    resetPlayer();
+    particles=[]; floatTexts=[];
+    state='play';
+    overlay.classList.add('hidden');
+  }
+
+  // ---------- Input ----------
+  const keys = {left:false,right:false,jump:false,jumpHeld:false};
+  const keymap = {
+    'ArrowLeft':'left','KeyA':'left',
+    'ArrowRight':'right','KeyD':'right',
+    'ArrowUp':'jump','KeyW':'jump','Space':'jump'
+  };
+  addEventListener('keydown', e=>{
+    if(keymap[e.code]){
+      e.preventDefault();
+      const k=keymap[e.code];
+      if(k==='jump'){ if(!keys.jumpHeld) keys.jump=true; keys.jumpHeld=true; }
+      else keys[k]=true;
+    }
+    if(e.code==='Enter' && (state==='menu'||state==='dead'||state==='win')) startGame();
+  });
+  addEventListener('keyup', e=>{
+    if(keymap[e.code]){
+      const k=keymap[e.code];
+      if(k==='jump'){ keys.jumpHeld=false; }
+      else keys[k]=false;
+    }
+  });
+
+  // touch
+  const bind=(id,on,off)=>{
+    const el=document.getElementById(id);
+    const start=e=>{e.preventDefault();on();};
+    const end=e=>{e.preventDefault();off();};
+    el.addEventListener('touchstart',start,{passive:false});
+    el.addEventListener('touchend',end,{passive:false});
+    el.addEventListener('touchcancel',end,{passive:false});
+    el.addEventListener('mousedown',start);
+    el.addEventListener('mouseup',end);
+    el.addEventListener('mouseleave',end);
+  };
+  bind('btnLeft',()=>keys.left=true,()=>keys.left=false);
+  bind('btnRight',()=>keys.right=true,()=>keys.right=false);
+  bind('btnJump',()=>{if(!keys.jumpHeld)keys.jump=true;keys.jumpHeld=true;},()=>keys.jumpHeld=false);
+
+  const overlay=document.getElementById('overlay');
+  const ovTitle=document.getElementById('ov-title');
+  const ovText=document.getElementById('ov-text');
+  document.getElementById('startBtn').addEventListener('click',startGame);
+
+  // ---------- Physics constants ----------
+  const GRAV=0.6, MAXFALL=13, ACCEL=0.65, FRICTION=0.78, MAXRUN=4.4;
+  const JUMP_V=-12.2, JUMP_CUT=0.45;
+
+  function rectsOverlap(a,b){
+    return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+  }
+
+  // collide an entity (with x,y,w,h,vx,vy) against solid tiles
+  function moveAndCollide(ent){
+    // X axis
+    ent.x += ent.vx;
+    let left=Math.floor(ent.x/TILE), right=Math.floor((ent.x+ent.w)/TILE);
+    let top=Math.floor(ent.y/TILE), bottom=Math.floor((ent.y+ent.h-1)/TILE);
+    if(ent.vx>0){
+      for(let r=top;r<=bottom;r++){
+        if(solidAt(right,r)){ ent.x=right*TILE-ent.w; ent.vx=0; ent.hitWallRight=true; break; }
+      }
+    } else if(ent.vx<0){
+      for(let r=top;r<=bottom;r++){
+        if(solidAt(left,r)){ ent.x=(left+1)*TILE; ent.vx=0; ent.hitWallLeft=true; break; }
+      }
+    }
+    // Y axis
+    ent.y += ent.vy;
+    left=Math.floor(ent.x/TILE); right=Math.floor((ent.x+ent.w)/TILE);
+    top=Math.floor(ent.y/TILE); bottom=Math.floor((ent.y+ent.h)/TILE);
+    ent.onGround=false;
+    if(ent.vy>0){
+      for(let c=left;c<=right;c++){
+        if(solidAt(c,bottom)){ ent.y=bottom*TILE-ent.h; ent.vy=0; ent.onGround=true; break; }
+      }
+    } else if(ent.vy<0){
+      for(let c=left;c<=right;c++){
+        if(solidAt(c,top)){
+          // bump a '?' block -> turn into used brick + spawn coin
+          const t=tileAt(c,top);
+          ent.y=(top+1)*TILE; ent.vy=0;
+          if(ent===player && t==='?'){
+            level.grid[top][c]='#';
+            spawnPopCoin(c*TILE+TILE/2, top*TILE);
+            score+=200;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  function spawnPopCoin(x,y){
+    floatTexts.push({x,y:y,vy:-2.4,life:46,text:'+200',color:'#ffcf3f'});
+    coinCount++; score+=0; // counted as bonus coin
+    for(let i=0;i<6;i++){
+      particles.push({x:x,y:y,vx:(Math.random()-.5)*3,vy:-Math.random()*4-1,life:24,color:'#ffe27a',size:3});
+    }
+  }
+
+  function addParticles(x,y,color,n=8){
+    for(let i=0;i<n;i++){
+      particles.push({x,y,vx:(Math.random()-.5)*4,vy:-Math.random()*4-1,life:28,color,size:2+Math.random()*2});
+    }
+  }
+
+  // ---------- Update ----------
+  function update(){
+    time++;
+    if(state!=='play'){
+      if(state==='dead'){ deathTimer--; if(deathTimer<=0) showOverlay('dead'); }
+      if(state==='win'){ winTimer--; if(winTimer<=0) showOverlay('win'); }
+      // still animate player death arc
+      if(player.dead){ player.vy=Math.min(player.vy+GRAV,MAXFALL); player.y+=player.vy; }
+      updateParticles();
+      return;
+    }
+
+    // horizontal input
+    if(keys.left){ player.vx-=ACCEL; player.face=-1; }
+    if(keys.right){ player.vx+=ACCEL; player.face=1; }
+    if(!keys.left && !keys.right) player.vx*=FRICTION;
+    player.vx=Math.max(-MAXRUN,Math.min(MAXRUN,player.vx));
+    if(Math.abs(player.vx)<0.05) player.vx=0;
+
+    // jump
+    if(keys.jump && player.onGround){
+      player.vy=JUMP_V; player.onGround=false;
+      addParticles(player.x+player.w/2, player.y+player.h, '#dfe9ff', 5);
+    }
+    keys.jump=false;
+    if(!keys.jumpHeld && player.vy<0) player.vy*=JUMP_CUT; // variable jump height
+
+    // gravity
+    player.vy=Math.min(player.vy+GRAV,MAXFALL);
+
+    player.hitWallLeft=player.hitWallRight=false;
+    moveAndCollide(player);
+
+    if(player.invuln>0) player.invuln--;
+    if(Math.abs(player.vx)>0.3 && player.onGround) player.anim+=0.25;
+
+    // fell into a pit
+    if(player.y>H+40){ hurtPlayer(true); }
+
+    // camera follows
+    const target = player.x - W*0.38;
+    camX += (target - camX)*0.12;
+    camX=Math.max(0, Math.min(camX, COLS*TILE - W));
+
+    // coins
+    for(const co of coins){
+      if(co.taken) continue;
+      co.spin+=0.15;
+      if(Math.abs((player.x+player.w/2)-co.x)<22 && Math.abs((player.y+player.h/2)-co.y)<24){
+        co.taken=true; coinCount++; score+=100;
+        floatTexts.push({x:co.x,y:co.y,vy:-2,life:40,text:'+100',color:'#ffcf3f'});
+        addParticles(co.x,co.y,'#ffe27a',6);
+      }
+    }
+
+    // enemies
+    for(const en of enemies){
+      if(!en.alive){ en.squish++; continue; }
+      en.hitWallLeft=en.hitWallRight=false;
+      en.vy=Math.min(en.vy+GRAV,MAXFALL);
+      // turn at walls or ledges
+      moveAndCollide(en);
+      if(en.hitWallLeft) en.vx=Math.abs(en.vx);
+      if(en.hitWallRight) en.vx=-Math.abs(en.vx);
+      // ledge detection: if no ground ahead, turn around
+      if(en.onGround){
+        const aheadCol=Math.floor((en.x+(en.vx>0?en.w+2:-2))/TILE);
+        const footRow=Math.floor((en.y+en.h+2)/TILE);
+        if(!solidAt(aheadCol,footRow)) en.vx=-en.vx;
+      }
+      if(en.vx===0) en.vx = (Math.random()<.5?-0.7:0.7);
+
+      // collision with player
+      if(player.invuln<=0 && rectsOverlap(player,en)){
+        const stomp = player.vy>1 && (player.y+player.h) < (en.y+en.h*0.6);
+        if(stomp){
+          en.alive=false; en.squish=0;
+          player.vy=JUMP_V*0.62; // bounce
+          score+=300;
+          floatTexts.push({x:en.x+en.w/2,y:en.y,vy:-2,life:40,text:'+300',color:'#fff'});
+          addParticles(en.x+en.w/2,en.y+en.h/2,'#9b5de5',8);
+        } else {
+          hurtPlayer(false);
+        }
+      }
+    }
+    // drop dead enemies' bodies / cull
+    enemies = enemies.filter(en=> en.alive || en.squish<22);
+
+    // reached flag?
+    if(!player.win && player.x+player.w > level.flagX*TILE){
+      player.win=true; state='win'; winTimer=150; score+=1000;
+      floatTexts.push({x:player.x+10,y:player.y,vy:-2,life:90,text:'通关! +1000',color:'#ffcf3f'});
+      addParticles(level.flagX*TILE, player.y, '#7ee787', 20);
+    }
+
+    updateParticles();
+  }
+
+  function updateParticles(){
+    for(const p of particles){ p.x+=p.vx; p.y+=p.vy; p.vy+=0.22; p.life--; }
+    particles=particles.filter(p=>p.life>0);
+    for(const f of floatTexts){ f.y+=f.vy; f.vy*=0.94; f.life--; }
+    floatTexts=floatTexts.filter(f=>f.life>0);
+  }
+
+  function hurtPlayer(fell){
+    if(player.invuln>0 && !fell) return;
+    player.lives--;
+    addParticles(player.x+player.w/2,player.y,'#ff5d5d',12);
+    if(player.lives<=0 || fell){
+      if(player.lives<=0){
+        player.dead=true; player.vy=-9; state='dead'; deathTimer=110;
+      } else {
+        // lost a life from a pit but still alive -> respawn
+        resetPlayer(); player.invuln=90;
+      }
+    } else {
+      player.invuln=90;
+      player.vy=-6; player.vx=-player.face*3;
+    }
+  }
+
+  function showOverlay(kind){
+    state=kind;
+    overlay.classList.remove('hidden');
+    if(kind==='dead'){
+      ovTitle.textContent='游戏结束';
+      ovText.innerHTML=`小红倒下了… 最终得分 <b style="color:var(--gold)">${score}</b> · 金币 ${coinCount}`;
+      document.getElementById('startBtn').textContent='再 来 一 次';
+    } else if(kind==='win'){
+      ovTitle.textContent='🏁 抵达终点!';
+      ovText.innerHTML=`恭喜通关！得分 <b style="color:var(--gold)">${score}</b> · 金币 ${coinCount} · 剩余生命 ${player.lives}`;
+      document.getElementById('startBtn').textContent='再 玩 一 次';
+    }
+  }
+
+  // ---------- Rendering ----------
+  function drawBackground(){
+    const g=ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#5c94fc'); g.addColorStop(1,'#9ecbff');
+    ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+    // parallax clouds
+    ctx.fillStyle='rgba(255,255,255,.9)';
+    for(let i=0;i<8;i++){
+      const cx=((i*340 - camX*0.3)% (W+200)+W+200)%(W+200)-100;
+      const cy=60+ (i%3)*46;
+      cloud(cx,cy);
+    }
+    // distant hills
+    ctx.fillStyle='#7ec850';
+    for(let i=0;i<10;i++){
+      const hx=((i*260 - camX*0.5)%(W+300)+W+300)%(W+300)-150;
+      hill(hx, H-64, 130);
+    }
+  }
+  function cloud(x,y){
+    ctx.beginPath();
+    ctx.arc(x,y,18,0,7); ctx.arc(x+20,y+4,22,0,7);
+    ctx.arc(x+44,y,16,0,7); ctx.rect(x,y,44,20);
+    ctx.fill();
+  }
+  function hill(x,y,r){
+    ctx.beginPath(); ctx.moveTo(x-r,y);
+    ctx.quadraticCurveTo(x,y-r*0.9,x+r,y); ctx.fill();
+  }
+
+  function drawTiles(){
+    const startCol=Math.floor(camX/TILE);
+    const endCol=Math.min(COLS, startCol+Math.ceil(W/TILE)+1);
+    for(let r=0;r<ROWS;r++){
+      for(let c=startCol;c<endCol;c++){
+        const t=level.grid[r][c];
+        if(t==='.'||t==='F') continue;
+        const x=c*TILE-camX, y=r*TILE;
+        if(t==='#') groundTile(x,y);
+        else if(t==='b') brickTile(x,y);
+        else if(t==='?') qTile(x,y);
+        else if(t==='p') pipeTile(x,y,r,c);
+      }
+    }
+    // flag drawn separately
+    drawFlag();
+  }
+  function groundTile(x,y){
+    ctx.fillStyle='#9b5a2b'; ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle='#7e451f'; ctx.fillRect(x,y,TILE,4);
+    // top grass if nothing above
+    ctx.fillStyle='#6abf3a'; ctx.fillRect(x,y,TILE,7);
+    ctx.fillStyle='#56a52e'; ctx.fillRect(x,y+5,TILE,2);
+    ctx.fillStyle='rgba(0,0,0,.12)';
+    ctx.fillRect(x+6,y+14,4,4); ctx.fillRect(x+20,y+22,4,4);
+  }
+  function brickTile(x,y){
+    ctx.fillStyle='#c8743b'; ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle='#8a4a22';
+    ctx.fillRect(x,y+TILE/2-1,TILE,2); ctx.fillRect(x,y,TILE,2);
+    ctx.fillRect(x+TILE/2-1,y,2,TILE/2); ctx.fillRect(x+8,y+TILE/2,2,TILE/2); ctx.fillRect(x+24,y+TILE/2,2,TILE/2);
+  }
+  function qTile(x,y){
+    const b=2+Math.sin(time*0.12)*1.5;
+    ctx.fillStyle='#e8a02a'; ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle='#ffd24a'; ctx.fillRect(x+2,y+2,TILE-4,TILE-4);
+    ctx.fillStyle='#b9791b';
+    ctx.fillRect(x+3,y+3,3,3); ctx.fillRect(x+TILE-6,y+3,3,3);
+    ctx.fillRect(x+3,y+TILE-6,3,3); ctx.fillRect(x+TILE-6,y+TILE-6,3,3);
+    ctx.fillStyle='#fff'; ctx.font='bold 18px Courier New'; ctx.textAlign='center';
+    ctx.fillText('?', x+TILE/2, y+TILE/2+6-b*0.2);
+  }
+  function pipeTile(x,y,r,c){
+    const topPipe = !solidAt(c, r-1);
+    ctx.fillStyle='#2fa84a'; ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle='#57d171'; ctx.fillRect(x+3,y,5,TILE);
+    ctx.fillStyle='#1f7a36'; ctx.fillRect(x+TILE-7,y,5,TILE);
+    if(topPipe){
+      ctx.fillStyle='#2fa84a'; ctx.fillRect(x-3,y,TILE+6,10);
+      ctx.fillStyle='#57d171'; ctx.fillRect(x-1,y+2,6,5);
+      ctx.fillStyle='#1f7a36'; ctx.fillRect(x-3,y+8,TILE+6,2);
+    }
+  }
+  function drawFlag(){
+    const fx=level.flagX*TILE-camX;
+    if(fx<-40||fx>W+40) return;
+    // pole
+    ctx.fillStyle='#cfd8e3'; ctx.fillRect(fx+TILE/2-3, 3*TILE, 5, (ROWS-2-3)*TILE);
+    ctx.fillStyle='#8b97a7'; ctx.fillRect(fx+TILE/2-3,3*TILE,2,(ROWS-2-3)*TILE);
+    // ball top
+    ctx.fillStyle='#ffcf3f'; ctx.beginPath(); ctx.arc(fx+TILE/2-0.5,3*TILE-2,7,0,7); ctx.fill();
+    // flag cloth waving
+    const wave=Math.sin(time*0.15)*5;
+    ctx.fillStyle='#e8484a';
+    ctx.beginPath();
+    ctx.moveTo(fx+TILE/2+2,3*TILE+6);
+    ctx.lineTo(fx+TILE/2+34+wave,3*TILE+16);
+    ctx.lineTo(fx+TILE/2+2,3*TILE+26);
+    ctx.fill();
+    ctx.fillStyle='#fff'; ctx.font='bold 10px Courier New'; ctx.textAlign='center';
+    ctx.fillText('★',fx+TILE/2+12,3*TILE+19);
+  }
+
+  function drawCoins(){
+    for(const co of coins){
+      if(co.taken) continue;
+      const x=co.x-camX, y=co.y;
+      const sw=Math.abs(Math.cos(co.spin))*9+2; // width oscillates = spinning
+      ctx.fillStyle='#ffcf3f';
+      ctx.beginPath(); ctx.ellipse(x,y,sw,11,0,0,7); ctx.fill();
+      ctx.fillStyle='#ffe893';
+      ctx.beginPath(); ctx.ellipse(x-sw*0.25,y-2,sw*0.4,7,0,0,7); ctx.fill();
+      ctx.strokeStyle='#caa01f'; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.ellipse(x,y,sw,11,0,0,7); ctx.stroke();
+    }
+  }
+
+  function drawEnemy(en){
+    const x=en.x-camX, y=en.y;
+    if(!en.alive){
+      // squished
+      ctx.fillStyle='#7a44b8';
+      ctx.fillRect(x,y+en.h-8,en.w,8);
+      return;
+    }
+    const wob=Math.sin(time*0.3+en.x)*2;
+    // body
+    ctx.fillStyle='#9b5de5';
+    roundRect(x, y+4+wob*0.2, en.w, en.h-4, 8); ctx.fill();
+    // feet
+    ctx.fillStyle='#5a2e8a';
+    ctx.fillRect(x+2,y+en.h-4,8,4); ctx.fillRect(x+en.w-10,y+en.h-4,8,4);
+    // eyes
+    ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.arc(x+8,y+13,5,0,7); ctx.arc(x+en.w-8,y+13,5,0,7); ctx.fill();
+    ctx.fillStyle='#1b1b2e';
+    const ed=en.vx<0?-1.5:1.5;
+    ctx.beginPath(); ctx.arc(x+8+ed,y+13,2.5,0,7); ctx.arc(x+en.w-8+ed,y+13,2.5,0,7); ctx.fill();
+    // angry brow
+    ctx.strokeStyle='#3a1d63'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(x+3,y+7); ctx.lineTo(x+12,y+10);
+    ctx.moveTo(x+en.w-3,y+7); ctx.lineTo(x+en.w-12,y+10); ctx.stroke();
+  }
+
+  function drawPlayer(){
+    if(player.invuln>0 && Math.floor(time/4)%2===0 && !player.dead) return; // blink
+    const x=player.x-camX, y=player.y, w=player.w, h=player.h, f=player.face;
+    ctx.save();
+    ctx.translate(x+w/2, y+h/2);
+    ctx.scale(f,1);
+    ctx.translate(-w/2,-h/2);
+
+    const run = player.onGround && Math.abs(player.vx)>0.3;
+    const legPhase = run ? Math.sin(player.anim*2) : 0;
+    const air = !player.onGround;
+
+    // legs (blue overalls)
+    ctx.fillStyle='#2b4a9b';
+    if(air){
+      ctx.fillRect(3,h-10,7,10); ctx.fillRect(w-10,h-12,7,12);
+    } else {
+      ctx.fillRect(4+legPhase*3,h-9,7,9);
+      ctx.fillRect(w-11-legPhase*3,h-9,7,9);
+    }
+    // shoes
+    ctx.fillStyle='#6b3410';
+    ctx.fillRect(3+legPhase*3,h-3,9,3); ctx.fillRect(w-12-legPhase*3,h-3,9,3);
+    // body / red shirt
+    ctx.fillStyle='#e8484a';
+    roundRect(2,9,w-4,h-17,4); ctx.fill();
+    // overall straps
+    ctx.fillStyle='#2b4a9b';
+    ctx.fillRect(6,12,4,h-19); ctx.fillRect(w-10,12,4,h-19);
+    ctx.fillRect(6,h-12,w-12,5);
+    ctx.fillStyle='#ffcf3f'; ctx.fillRect(9,h-11,3,3); // button
+    // arms
+    ctx.fillStyle='#e8484a';
+    ctx.fillRect(w-4,12+ (air?-3:0),5,9);
+    ctx.fillStyle='#f0c088'; ctx.fillRect(w-3,20+(air?-3:0),4,4); //hand
+    // head
+    ctx.fillStyle='#f0c088';
+    roundRect(4,0,w-8,12,4); ctx.fill();
+    // cap (red)
+    ctx.fillStyle='#e8484a';
+    ctx.fillRect(3,-1,w-6,5); ctx.fillRect(w-8,2,8,3); // brim
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(9,1.5,2.2,0,7); ctx.fill();
+    // eye
+    ctx.fillStyle='#1b1b2e'; ctx.fillRect(w-9,5,2.5,3);
+    // mustache
+    ctx.fillStyle='#5a3410'; ctx.fillRect(w-11,9,7,2);
+    ctx.restore();
+  }
+
+  function drawParticles(){
+    for(const p of particles){
+      ctx.globalAlpha=Math.max(0,p.life/28);
+      ctx.fillStyle=p.color;
+      ctx.fillRect(p.x-camX-p.size/2,p.y-p.size/2,p.size,p.size);
+    }
+    ctx.globalAlpha=1;
+    for(const f of floatTexts){
+      ctx.globalAlpha=Math.max(0,f.life/40);
+      ctx.fillStyle=f.color||'#fff';
+      ctx.font='bold 14px Courier New'; ctx.textAlign='center';
+      ctx.fillText(f.text, f.x-camX, f.y);
+    }
+    ctx.globalAlpha=1;
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function drawHUD(){
+    ctx.fillStyle='rgba(20,20,40,.55)';
+    ctx.fillRect(0,0,W,30);
+    ctx.fillStyle='#fff';
+    ctx.font='bold 16px Courier New'; ctx.textAlign='left';
+    ctx.fillText('得分 '+String(score).padStart(6,'0'), 14, 21);
+    // coin icon
+    ctx.fillStyle='#ffcf3f'; ctx.beginPath(); ctx.arc(W/2-26,15,8,0,7); ctx.fill();
+    ctx.fillStyle='#fff'; ctx.textAlign='left';
+    ctx.fillText('× '+coinCount, W/2-12, 21);
+    // lives
+    ctx.textAlign='right';
+    ctx.fillStyle='#fff';
+    ctx.fillText('生命', W-78, 21);
+    for(let i=0;i<player.lives;i++){
+      ctx.fillStyle='#e8484a';
+      const hx=W-58+i*18, hy=12;
+      ctx.beginPath();
+      ctx.moveTo(hx,hy+4);
+      ctx.arc(hx-3,hy+1,3,0,7); ctx.arc(hx+3,hy+1,3,0,7);
+      ctx.lineTo(hx+5,hy+5); ctx.lineTo(hx,hy+10); ctx.lineTo(hx-5,hy+5);
+      ctx.fill();
+    }
+  }
+
+  function render(){
+    drawBackground();
+    drawTiles();
+    drawCoins();
+    for(const en of enemies) drawEnemy(en);
+    if(!player.dead || state==='dead') drawPlayer();
+    drawParticles();
+    drawHUD();
+  }
+
+  // ---------- Main loop ----------
+  function loop(){
+    update();
+    render();
+    requestAnimationFrame(loop);
+  }
+  // initial menu render
+  spawnEntities();
+  resetPlayer();
+  loop();
+})();
+</script>
+</body>
+</html>
